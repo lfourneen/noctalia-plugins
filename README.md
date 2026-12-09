@@ -10,7 +10,7 @@ checkout.
 | Plugin | Description |
 | --- | --- |
 | [waywallen-bridge](waywallen-bridge/) | Make [waywallen](https://github.com/waywallen/waywallen) and Noctalia's built-in wallpaper coexist instead of stacking. |
-| [netcenter](netcenter/) | One network tile and panel: IP address, upload/download speed and listening ports. |
+| [netcenter](netcenter/) | System network health, Wi-Fi, hotspot, per-app and service traffic, and listening ports. |
 
 ## Add this source
 
@@ -42,14 +42,13 @@ to **Settings → Plugins → Auto-update plugins**.
 │   ├── translations/
 │   └── README.md
 └── netcenter/
-    ├── plugin.toml       # merged manifest: two services, one widget, one panel
-    ├── service.luau      # NetworkManager state and profile writes
-    ├── scanner.luau      # traffic sampling and port scan
-    ├── widget.luau       # IP + speeds + port count
-    ├── panel.luau        # one panel: connection, traffic, ports, Wi-Fi/editor
-    ├── net.luau
-    ├── listeners.luau
-    ├── rates.luau
+    ├── plugin.toml        # widget, panel, and background services
+    ├── service.luau       # uplinks and system diagnostics
+    ├── wifi_service.luau  # NetworkManager client Wi-Fi
+    ├── traffic_service.luau
+    ├── scanner.luau       # listening sockets
+    ├── widget.luau
+    ├── panel.luau
     ├── translations/
     └── README.md
 ```

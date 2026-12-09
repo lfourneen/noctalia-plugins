@@ -2,11 +2,13 @@
 -- Read only network counters; systemStats() also opts into CPU/GPU probes.
 local M = {}
 
-function M.sample(text, now, previous)
+function M.sample(text, now, previous, uplinks)
   local current = { at = now, interfaces = {} }
+  local selected = {}
+  for _, name in ipairs(uplinks or {}) do selected[name] = true end
   for line in text:gmatch("[^\n]+") do
     local name, fields = line:match("^%s*([^:]+):%s*(.*)$")
-    if name ~= nil and name ~= "lo" then
+    if name ~= nil and selected[name] then
       local values = {}
       for value in fields:gmatch("%d+") do table.insert(values, tonumber(value)) end
       if #values >= 9 then

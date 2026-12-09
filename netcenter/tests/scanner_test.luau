@@ -2,10 +2,9 @@
 -- Exercise scheduling and recovery without launching or killing real processes.
 return function(report, loadScanner)
   local function fixture(started)
-    local now, poll = 100000, 3
+    local now = 100000
     local state, watchers, callbacks = {}, {}, {}
     local api = {
-      getSetting = function() return poll end,
       getConfig = function(key)
         return ({ refresh_interval = 5, include_udp = true, hide_system_ports = false, only_own_processes = false })[key]
       end,
@@ -27,16 +26,14 @@ return function(report, loadScanner)
     }
     local env = loadScanner(api)
     return { env = env, state = state, watchers = watchers, callbacks = callbacks,
-      tick = function(value) now = value; env.update() end,
-      poll = function(value) poll = value end }
+      tick = function(value) now = value; env.update() end }
   end
   local success = { exitCode = 0, stdout = 'tcp LISTEN 0 128 127.0.0.1:8766 0.0.0.0:* users:(("server",pid=123,fd=3))', stderr = "" }
   local f = fixture(false)
   assert(f.state.scan_error == true)
   f.tick(105000)
   assert(#f.callbacks == 2, "launch failure must retry")
-  assert(#f.state.traffic.rxHistory == 2, "traffic continues after launch failure")
-  report("ok - scan launch failure retries without blocking traffic")
+  report("ok - scan launch failure retries")
 
   f = fixture(true)
   f.tick(113000)
@@ -65,15 +62,4 @@ return function(report, loadScanner)
   f.watchers.scan(0/0)
   report("ok - backwards clock and invalid scan requests")
 
-  f.callbacks[2](success)
-  f.env.update()
-  f.poll(0)
-  f.tick(100000)
-  local count = #f.state.traffic.rxHistory
-  f.poll(1)
-  f.tick(101000)
-  assert(#f.state.traffic.rxHistory == count + 1, "poll setting must take effect without reload")
-  for i = 1, 65 do f.tick(101000 + i * 1000) end
-  assert(#f.state.traffic.rxHistory == 60 and #f.state.traffic.txHistory == 60)
-  report("ok - live polling settings and bounded traffic history")
 end

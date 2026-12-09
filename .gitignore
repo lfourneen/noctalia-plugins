@@ -7,3 +7,6 @@ Thumbs.db
 # Noctalia runtime state (never commit)
 */data/
 */.noctalia/
+
+# Local test and verification logs
+/docs/audit/

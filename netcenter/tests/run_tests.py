@@ -1,70 +1,153 @@
 #!/usr/bin/env python3
-"""Run the real scanner against a fake Noctalia host, plus parser/format tests."""
+"""Exercise Network Center's collectors and its Luau entries."""
 import argparse
+import json
 from pathlib import Path
-import shutil
-import re
 import runpy
+import shutil
 import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser()
-parser.add_argument('--luau', default='luau')
+parser.add_argument("--luau", default="luau")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
-parse_ports = runpy.run_path(str(root / 'scan_ports.py'))['parse']
-sample = re.search(r'local sample = \[\[(.*?)\]\]', (root / 'tests/listeners_test.luau').read_text(), re.S)[1]
-assert [p['port'] for p in parse_ports(sample, False, True, False)] == [3000, 3773, 6463, 5355]
+parse_ports = runpy.run_path(str(root / "scan_ports.py"))["parse"]
+sample = """
+tcp LISTEN 0 511 0.0.0.0:3773 0.0.0.0:* users:(("t3code",pid=4104,fd=3))
+tcp LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:*
+tcp LISTEN 0 4096 [::]:5355 [::]:*
+udp UNCONN 0 0 [fe80::1]%enp0:546 [::]:*
+tcp LISTEN 0 511 0.0.0.0:3000 0.0.0.0:* users:(("node",pid=5000,fd=20))
+tcp LISTEN 0 511 [::]:3000 [::]:* users:(("node",pid=5000,fd=21))
+tcp LISTEN 0 511 127.0.0.1:6463 0.0.0.0:* users:(("electron",pid=1582,fd=144))
+tcp LISTEN 0 511 [::1]:6463 [::]:* users:(("electron",pid=1582,fd=145))
+"""
+assert [p["port"] for p in parse_ports(sample, False, True, False)] == [3000, 3773, 6463, 5355]
 assert len(parse_ports(sample, True, False, False)) == 6
 assert len(parse_ports(sample, True, False, True)) == 3
-assert parse_ports('', True, False, False) == []
+assert parse_ports("", True, False, False) == []
 shared = 'tcp LISTEN 0 128 127.0.0.1:8766 0.0.0.0:* users:(("worker",pid=301,fd=3),("worker",pid=302,fd=3))'
-assert [p['pid'] for p in parse_ports(shared, False, True, False)] == [301, 302]
-print('ok - external port collector filters, merges IPv4/IPv6 and preserves shared owners', flush=True)
+assert [p["pid"] for p in parse_ports(shared, False, True, False)] == [301, 302]
+print("ok - external port collector filters, merges IPv4/IPv6 and preserves shared owners", flush=True)
 
-with tempfile.TemporaryDirectory(prefix='netcenter-tests-') as directory:
+with tempfile.TemporaryDirectory(prefix="netcenter-tests-") as directory:
     target = Path(directory)
-    shutil.copytree(root, target / 'netcenter')
-    source = (root / 'scanner.luau').read_text()
-    runner = '''local listeners = require("./netcenter/listeners")
-local traffic = require("./netcenter/traffic")
-local function loadScanner(api)
-  local chunk = assert(loadstring([====[SOURCE]====]))
-  local env = setmetatable({noctalia = api, require = function(path)
-    if path == "./listeners.luau" then return listeners end
-    assert(path == "./traffic.luau")
-    return traffic
-  end}, {__index = getfenv()})
+    collect = runpy.run_path(str(root / "workloads.py"))["collect"]
+    cgroups = target / "cgroups"
+    app = cgroups / "user.slice/user-1000.slice/user@1000.service/app.slice/firefox.scope"
+    relay = cgroups / "system.slice/gost-relay.service"
+    foreign = cgroups / "user.slice/user-1001.slice/another.scope"
+    for path in (app / "delegate", relay, foreign):
+        path.mkdir(parents=True)
+    snapshot = target / "rates"
+    snapshot.write_text(
+        f"1\t50.0\tready\n{app.stat().st_ino}\t1000\t300\n"
+        f"{(app / 'delegate').stat().st_ino}\t20\t10\n{relay.stat().st_ino}\t2000\t500\n"
+        f"{foreign.stat().st_ino}\t9000\t0\n"
+    )
+    workloads = collect(snapshot, cgroups, 1000, 51)["rows"]
+    assert [row["label"] for row in workloads] == ["gost-relay.service", "firefox.scope"]
+    assert workloads[0]["infrastructure"] and workloads[1]["rx"] == 1020 and workloads[1]["tx"] == 310
+    assert collect(snapshot, cgroups, 1000, 56) == {"status": "stale", "rows": []}
+    snapshot.write_text("1\t50.0\tsampling\n")
+    assert collect(snapshot, cgroups, 1000, 51)["status"] == "sampling"
+    snapshot.write_text("77\t50.0\tready\n")
+    assert collect(snapshot, cgroups, 1000, 51)["status"] == "unsupported"
+    print("ok - workload attribution, infrastructure, sample freshness and protocol compatibility", flush=True)
+
+    hotspot_view = runpy.run_path(str(root / "network_status.py"))["hotspot_view"]
+    assert hotspot_view(None, []) is None
+    assert hotspot_view({"interface": "ap0", "enabled": False}, [])["present"] is False
+    fake_links = [{"ifname": "ap0", "flags": ["UP", "LOWER_UP"], "addr_info": []}]
+    fake = hotspot_view.__globals__
+    fake["json_command"] = lambda *args: [
+        {"dst": "192.0.2.2", "state": ["REACHABLE"]},
+        {"dst": "192.0.2.3", "state": ["FAILED"]},
+    ]
+    hotspot = hotspot_view({"interface": "ap0", "enabled": True, "transparent": True}, fake_links)
+    assert hotspot["up"] and hotspot["carrier"] and hotspot["transparent"]
+    assert hotspot["neighbors"] == [{"address": "192.0.2.2", "state": "REACHABLE"}]
+    print("ok - hotspot distinguishes declared role, live link and observed neighbors", flush=True)
+
+    shutil.copytree(root, target / "netcenter")
+    runner = r'''
+local modules = {
+  ["./net.luau"] = require("./netcenter/net"),
+  ["./rates.luau"] = require("./netcenter/rates"),
+  ["./traffic.luau"] = require("./netcenter/traffic"),
+}
+local function loadEntry(source, api, ui, panel, widget)
+  local chunk = assert(loadstring(source))
+  local env = setmetatable({noctalia = api, ui = ui, panel = panel, barWidget = widget,
+    require = function(path) return assert(modules[path]) end}, {__index = getfenv()})
   setfenv(chunk, env)
   chunk()
   return env
 end
-local rx, tx, first = traffic.sample("eth0: 100 0 0 0 0 0 0 0 200", 1000)
+local pollSource = [====[POLL_SOURCE]====]
+local traffic = modules["./traffic.luau"]
+local interfaces = {"eth0"}
+local rx, tx, first = traffic.sample("eth0: 100 0 0 0 0 0 0 0 200", 1000, nil, interfaces)
 assert(rx == 0 and tx == 0)
-rx, tx, first = traffic.sample("eth0: 300 0 0 0 0 0 0 0 800\\nlo: 99999 0 0 0 0 0 0 0 99999", 3000, first)
+rx, tx, first = traffic.sample("eth0: 300 0 0 0 0 0 0 0 800\nMihomo: 99999 0 0 0 0 0 0 0 99999", 3000, first, interfaces)
 assert(rx == 100 and tx == 300)
-rx, tx = traffic.sample("eth0: 0 0 0 0 0 0 0 0 0", 4000, first)
+rx, tx = traffic.sample("eth0: 0 0 0 0 0 0 0 0 0", 4000, first, interfaces)
 assert(rx == 0 and tx == 0)
-print("ok - traffic elapsed time, loopback exclusion and counter reset")
-require("./netcenter/tests/scanner_test")(print, loadScanner)
-require("./netcenter/tests/listeners_test")(print)
+print("ok - traffic rates use elapsed time, exclude tunnels and handle counter resets")
+require("./netcenter/tests/scanner_test")(print, function(api)
+  return loadEntry([====[SCANNER_SOURCE]====], api)
+end)
 require("./netcenter/tests/rates_test")(print)
-'''.replace('SOURCE', source)
-    panel_source = (root / 'panel.luau').read_text()
-    runner += '''
-local net = require("./netcenter/net")
-local rates = require("./netcenter/rates")
-local function loadPanel(api, ui, panel)
-  local chunk = assert(loadstring([====[PANEL_SOURCE]====]))
-  local modules = {["./net.luau"] = net, ["./rates.luau"] = rates, ["./listeners.luau"] = listeners}
-  setfenv(chunk, setmetatable({noctalia = api, ui = ui, panel = panel,
-    require = function(path) return assert(modules[path]) end}, {__index = getfenv()}))
-  chunk()
-end
-require("./netcenter/tests/panel_test")(print, loadPanel)
-'''.replace('PANEL_SOURCE', panel_source)
-    (target / 'run.luau').write_text(runner)
-    # The CLI resolves modules without file extensions; the host also accepts .luau.
-    for path in (target / 'netcenter/tests').glob('*_test.luau'):
-        path.write_text(path.read_text().replace('../listeners.luau', '../listeners').replace('../rates.luau', '../rates'))
-    subprocess.run([args.luau, str(target / 'run.luau')], check=True)
+require("./netcenter/tests/panel_test")(print, function(api, ui, panel)
+  return loadEntry([====[PANEL_SOURCE]====], api, ui, panel)
+end)
+require("./netcenter/tests/traffic_test")(print, function(api)
+  modules["./poll.luau"] = (function()
+    local chunk = assert(loadstring(pollSource))
+    setfenv(chunk, setmetatable({ noctalia = api }, { __index = getfenv() }))
+    return chunk()
+  end)()
+  return loadEntry([====[TRAFFIC_SOURCE]====], api)
+end)
+require("./netcenter/tests/wifi_test")(print, function(api)
+  return loadEntry([====[WIFI_SOURCE]====], api)
+end)
+local ipv6 = "2001:0db8:1111:2222:3333:4444:5555:6666"
+local widgetTree, tooltip
+local widgetState = { primary = { device = "eth0", address = ipv6, live = {
+  kind = "ethernet", ipv6_addresses = { ipv6 },
+} } }
+local api = {
+  tr = function(key) return key end,
+  getConfig = function(key) return key == "show_text" end,
+  state = {
+    get = function(key) if key == "network.state" then return widgetState end end,
+    set = function() end,
+    watch = function() end,
+  },
+}
+local ui = {
+  row = function(_, children) return children end,
+  glyph = function(props) return props end,
+  label = function(props) return props end,
+}
+loadEntry([====[WIDGET_SOURCE]====], api, ui, nil, {
+  render = function(value) widgetTree = value end,
+  setTooltip = function(value) tooltip = value end,
+})
+local address = widgetTree[1][2]
+assert(address.maxWidth == 124 and address.text == "2001:0db…:6666")
+assert(tooltip[4].value == ipv6, "tooltip must retain the full address")
+print("ok - the bar fits long IPv6 addresses and retains the full value in its tooltip")
+'''
+    for name, filename in {
+        "POLL": "poll.luau", "SCANNER": "scanner.luau", "PANEL": "panel.luau",
+        "TRAFFIC": "traffic_service.luau", "WIFI": "wifi_service.luau", "WIDGET": "widget.luau",
+    }.items():
+        runner = runner.replace(f"{name}_SOURCE", (root / filename).read_text())
+    assert json.loads((root / "translations/en.json").read_text())["tab"]["ports"] == "Ports"
+    (target / "run.luau").write_text(runner)
+    path = target / "netcenter/tests/rates_test.luau"
+    path.write_text(path.read_text().replace("../rates.luau", "../rates"))
+    subprocess.run([args.luau, str(target / "run.luau")], check=True)

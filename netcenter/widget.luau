@@ -1,10 +1,6 @@
 --!nonstrict
 -- Network Center bar widget: the default route's address, live upload/download
 -- rates and the listening-port count in one tile.
---
--- Address state comes from the network service (Network Control), traffic and
--- listeners from the scanner service (Network Monitor). Click opens the single
--- combined panel.
 
 local rates = require("./rates.luau")
 
@@ -19,8 +15,8 @@ local KIND_GLYPHS = {
   vpn = "shield-lock",
 }
 
-local snapshot = { available = false }
-local traffic = { rx = 0, tx = 0 }
+local snapshot = {}
+local traffic = {}
 local listeners = {}
 local dirty = true
 
@@ -76,13 +72,9 @@ local function addressText(primary)
 end
 
 local function addressBlock(showText)
-  local pending = snapshot.pending
   local primary = snapshot.primary
   local glyph, text, color
-  if pending ~= nil then
-    local remaining = math.max(0, math.ceil((pending.deadline_ms - (snapshot.now_ms or 0)) / 1000))
-    glyph, text, color = "hourglass", tostring(remaining) .. "s", "error"
-  elseif primary == nil then
+  if primary == nil then
     glyph, text, color = "network-off", tr("bar.offline"), "on_surface_variant"
   else
     glyph = primaryGlyph(primary)
@@ -93,15 +85,18 @@ local function addressBlock(showText)
   if not showText then
     return ui.glyph({ name = glyph, color = color })
   end
+  if #text > 18 and text:find(":", 1, true) then
+    text = text:sub(1, 8) .. "…" .. text:sub(-5)
+  end
   return ui.row({ gap = 4, align = "center" }, {
     ui.glyph({ name = glyph, color = color }),
-    ui.label({ text = text, color = color, maxLines = 1 }),
+    ui.label({ text = text, color = color, maxWidth = 124, maxLines = 1 }),
   })
 end
 
 local function speedSettings()
   local activity = tonumber(noctalia.getConfig("speed_activity_mbps")) or 1.0
-  local critical = tonumber(noctalia.getConfig("speed_critical_mbps")) or 50.0
+  local critical = tonumber(noctalia.getConfig("speed_critical_mbps")) or 10.0
   if activity < 0 then
     activity = 0
   end
@@ -133,7 +128,7 @@ local function rateRow(glyph: string, bytesPerSecond)
   return ui.row({ gap = 2, align = "center" }, {
     ui.glyph({ name = glyph, size = 9, color = color }),
     ui.label({
-      text = rates.compact(value),
+      text = if bytesPerSecond == nil then tr("panel.empty") else rates.compact(value),
       fontSize = 9,
       fontFamily = "monospace",
       color = color,
@@ -162,11 +157,6 @@ end
 local function tooltipRows()
   local rows = {}
   local primary = snapshot.primary
-  if snapshot.pending ~= nil then
-    local remaining = math.max(0, math.ceil((snapshot.pending.deadline_ms - (snapshot.now_ms or 0)) / 1000))
-    table.insert(rows, { key = tr("bar.confirm_title"), value = snapshot.pending.name })
-    table.insert(rows, { key = tr("bar.confirm_body"), value = tostring(remaining) })
-  end
   if type(primary) == "table" then
     table.insert(rows, { key = tr("tooltip.device"), value = primary.device })
     local live = primary.live
@@ -182,8 +172,8 @@ local function tooltipRows()
       if #(live.ipv4_dns or {}) > 0 then
         table.insert(rows, { key = tr("tooltip.dns"), value = table.concat(live.ipv4_dns, ", ") })
       end
-      if #(live.ipv6_addresses or {}) > 0 then
-        table.insert(rows, { key = tr("tooltip.ipv6"), value = live.ipv6_addresses[1] })
+      for i, address in ipairs(live.ipv6_addresses or {}) do
+        table.insert(rows, { key = if i == 1 then tr("tooltip.ipv6") else "", value = address })
       end
     end
   else
@@ -191,7 +181,8 @@ local function tooltipRows()
   end
   table.insert(rows, {
     key = tr("panel.traffic"),
-    value = tr("tooltip.speed", { rx = rates.full(num(traffic.rx)), tx = rates.full(num(traffic.tx)) }),
+    value = if traffic.rx == nil then tr("panel.empty")
+      else tr("tooltip.speed", { rx = rates.full(traffic.rx), tx = rates.full(traffic.tx) }),
   })
   table.insert(rows, { key = tr("panel.listening_ports"), value = tostring(#listeners) })
   table.insert(rows, { key = tr("tooltip.open"), value = "" })
@@ -216,12 +207,15 @@ local function render()
 end
 
 function update()
-  -- Coalesce the three state channels into one paint per bar tick, and keep
-  -- repainting while the confirm countdown is live.
-  if dirty or snapshot.pending ~= nil then
+  -- Coalesce state updates into one paint per bar tick.
+  if dirty then
     render()
     dirty = false
   end
+end
+
+function onConfigChanged()
+  dirty = true
 end
 
 function onClick()
