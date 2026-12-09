@@ -4,13 +4,14 @@ local rates = require("./rates.luau")
 local net = require("./net.luau")
 
 local activeTab = "overview"
-local workloadPage = 1
-local PAGE_SIZE = 16
 local GRAPH_MIN_PEAK = 10000
 local snapshot, traffic, workloads, listeners, scanError, wifi
 local wifiPasswordSsid, wifiPassword, manualSsid, manualPassword = nil, "", "", ""
 local wifiGen = 0
 local render
+local workloadPanel = require("./workload_panel.luau").new(function()
+  if activeTab == "traffic" then render() end
+end)
 
 local function tr(key, subst)
   return noctalia.tr(key, subst)
@@ -181,10 +182,10 @@ local function trafficGraph()
   end
   local downloadColor, uploadColor = trafficColors()
   return ui.graph({
-    values = rx,
-    values2 = tx,
-    color = downloadColor,
-    color2 = uploadColor,
+    values = tx,
+    values2 = rx,
+    color = uploadColor,
+    color2 = downloadColor,
     fillOpacity = 0.15,
     height = 56,
   })
@@ -210,66 +211,10 @@ local function trafficCard()
     }),
     trafficGraph(),
     ui.row({ gap = 16, align = "center" }, {
-      legend("download-speed", tr("panel.download"), traffic.rx, downloadColor),
       legend("upload-speed", tr("panel.upload"), traffic.tx, uploadColor),
+      legend("download-speed", tr("panel.download"), traffic.rx, downloadColor),
     }),
   })
-end
-
-local function rateCell(value, color)
-  return ui.label({
-    text = if value == nil then tr("panel.empty") else rates.full(value),
-    minWidth = 86, textAlign = "end", fontFamily = "monospace", fontSize = 11, color = color,
-  })
-end
-
-local function workloadsCard()
-  local children = { title("traffic.workloads"), label(tr("traffic.accounting_note")) }
-  local status = workloads.status
-  if status ~= "ready" then
-    table.insert(children, label(tr("traffic." .. (status or "sampling"))))
-    return card(children)
-  end
-  local rows = workloads.rows or {}
-  if #rows == 0 then
-    table.insert(children, label(tr("traffic.no_workloads")))
-    return card(children)
-  end
-  local down, up = trafficColors()
-  table.insert(children, ui.row({ align = "center", gap = 8 }, {
-    ui.label({ text = tr("traffic.workload"), flexGrow = 1, fontSize = 11 }),
-    ui.label({ text = tr("panel.download"), minWidth = 86, textAlign = "end", color = down, fontSize = 11 }),
-    ui.label({ text = tr("panel.upload"), minWidth = 86, textAlign = "end", color = up, fontSize = 11 }),
-  }))
-  local pages = math.max(1, math.ceil(#rows / PAGE_SIZE))
-  workloadPage = math.min(workloadPage, pages)
-  for i = (workloadPage - 1) * PAGE_SIZE + 1, math.min(#rows, workloadPage * PAGE_SIZE) do
-    local row = rows[i]
-    local name = ui.label({ text = row.label, fontSize = 12, maxLines = 1 })
-    local names = { name }
-    if row.infrastructure then table.insert(names, label(tr("traffic.infrastructure"))) end
-    table.insert(children, ui.row({ key = row.key, align = "center", gap = 8, paddingV = 4 }, {
-      ui.column({ flexGrow = 1, gap = 2 }, names),
-      rateCell(row.rx, down),
-      rateCell(row.tx, up),
-    }))
-  end
-  if pages > 1 then
-    table.insert(children, ui.row({ align = "center", gap = 8 }, {
-      ui.label({ text = tr("traffic.page", { page = workloadPage, pages = pages }), flexGrow = 1 }),
-      ui.button({ glyph = "chevron-left", variant = "ghost", enabled = workloadPage > 1,
-        tooltip = tr("traffic.previous"), onClick = function()
-          workloadPage = math.max(1, workloadPage - 1)
-          render()
-        end }),
-      ui.button({ glyph = "chevron-right", variant = "ghost", enabled = workloadPage < pages,
-        tooltip = tr("traffic.next"), onClick = function()
-          workloadPage = math.min(pages, workloadPage + 1)
-          render()
-        end }),
-    }))
-  end
-  return card(children)
 end
 
 local function listenerRow(listener)
@@ -600,7 +545,9 @@ local function tabButton(id)
     text = tr("tab." .. id), variant = "ghost", controlSize = "sm", selected = activeTab == id,
     onClick = function()
       if activeTab == "wifi" and id ~= "wifi" then clearWifiInputs() end
+      if activeTab == "traffic" and id ~= "traffic" then workloadPanel.reset() end
       activeTab = id
+      panel.setWantsSecondTicks(id == "traffic")
       noctalia.state.set("panel.view", id)
       if id == "wifi" then wifiRequest({ action = "scan" }) end
       if id == "ports" or id == "hotspot" then refreshTab() end
@@ -624,7 +571,8 @@ function render()
     local uplinks = if traffic.rx ~= nil then trafficCard() else card({
       title("traffic.uplinks"), label(tr(if traffic.status == "paused" then "traffic.paused" else "traffic.sampling")),
     })
-    children = { uplinks, workloadsCard() }
+    local down, up = trafficColors()
+    children = { uplinks, workloadPanel.render(workloads, down, up) }
   elseif activeTab == "ports" then
     children = { portsCard() }
   elseif activeTab == "wifi" then
@@ -656,6 +604,8 @@ end
 
 function onOpen()
   activeTab = "overview"
+  workloadPanel.reset()
+  panel.setWantsSecondTicks(false)
   readState()
   noctalia.state.set("panel.view", activeTab)
   refreshTab()
@@ -663,8 +613,18 @@ function onOpen()
 end
 
 function onClose()
+  workloadPanel.reset()
+  panel.setWantsSecondTicks(false)
   clearWifiInputs()
   noctalia.state.set("panel.view", "closed")
+end
+
+function update()
+  workloadPanel.update()
+end
+
+function onWorkloadHover(inside, key)
+  if activeTab == "traffic" then workloadPanel.hover(inside, key) end
 end
 
 local views = {

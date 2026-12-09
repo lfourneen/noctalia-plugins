@@ -1,9 +1,9 @@
 --!nonstrict
 local sampler = require("./traffic.luau")
 local poll = require("./poll.luau")
-local workloadScript = noctalia.readFile("workloads.py")
 local workloads = poll.new(5000, function()
-  return { "python3", "-c", workloadScript }
+  -- A path source can update the Python collector while this service stays live.
+  return { "python3", "-c", noctalia.readFile("workloads.py") or "" }
 end, function(value)
   noctalia.state.set("workloads", value or { status = "error" })
 end)

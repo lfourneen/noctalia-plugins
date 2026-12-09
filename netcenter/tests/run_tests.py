@@ -7,6 +7,8 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--luau", default="luau")
@@ -33,13 +35,17 @@ print("ok - external port collector filters, merges IPv4/IPv6 and preserves shar
 
 with tempfile.TemporaryDirectory(prefix="netcenter-tests-") as directory:
     target = Path(directory)
-    collect = runpy.run_path(str(root / "workloads.py"))["collect"]
+    accounting = runpy.run_path(str(root / "workloads.py"))
+    collect = accounting["collect"]
     cgroups = target / "cgroups"
     app = cgroups / "user.slice/user-1000.slice/user@1000.service/app.slice/firefox.scope"
     relay = cgroups / "system.slice/gost-relay.service"
     foreign = cgroups / "user.slice/user-1001.slice/another.scope"
     for path in (app / "delegate", relay, foreign):
         path.mkdir(parents=True)
+    (cgroups / "cgroup.controllers").write_text("cpu memory\n")
+    (app / "cgroup.freeze").write_text("0\n")
+    (relay / "cgroup.freeze").write_text("0\n")
     snapshot = target / "rates"
     snapshot.write_text(
         f"1\t50.0\tready\n{app.stat().st_ino}\t1000\t300\n"
@@ -49,12 +55,62 @@ with tempfile.TemporaryDirectory(prefix="netcenter-tests-") as directory:
     workloads = collect(snapshot, cgroups, 1000, 51)["rows"]
     assert [row["label"] for row in workloads] == ["gost-relay.service", "firefox.scope"]
     assert workloads[0]["infrastructure"] and workloads[1]["rx"] == 1020 and workloads[1]["tx"] == 310
+    assert workloads[0]["actions"] == ["pause", "restart", "stop", "kill"]
+    assert workloads[1]["actions"] == ["pause", "close", "kill"]
     assert collect(snapshot, cgroups, 1000, 56) == {"status": "stale", "rows": []}
     snapshot.write_text("1\t50.0\tsampling\n")
     assert collect(snapshot, cgroups, 1000, 51)["status"] == "sampling"
     snapshot.write_text("77\t50.0\tready\n")
     assert collect(snapshot, cgroups, 1000, 51)["status"] == "unsupported"
     print("ok - workload attribution, infrastructure, sample freshness and protocol compatibility", flush=True)
+
+    commands = []
+    key = str(app.relative_to(cgroups))
+    identity = str(app.stat().st_ino)
+
+    def run_systemctl(argv, **kwargs):
+        commands.append(argv)
+        if argv[1:2] == ["info"]:
+            return SimpleNamespace(returncode=0, stdout=f"app/{argv[-1]}/x86_64/stable\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout=f"/{key}\n", stderr="")
+
+    change = accounting["change_unit"]
+    assert change(key, identity, "restart", cgroups, 1000, run_systemctl)["status"] == "unavailable"
+    assert change(key, "old-inode", "close", cgroups, 1000, run_systemctl)["status"] == "unavailable"
+    assert commands == []
+    assert change(key, identity, "close", cgroups, 1000, run_systemctl)["status"] == "done"
+    assert commands[0] == [
+        "systemctl", "--user", "--no-pager", "--no-ask-password",
+        "show", "--property=ControlGroup", "--value", "--", "firefox.scope",
+    ]
+    assert commands[1][-3:] == ["stop", "--", "firefox.scope"]
+    assert "--no-ask-password" not in commands[1]
+    relay_key = str(relay.relative_to(cgroups))
+    assert change(relay_key, str(relay.stat().st_ino), "restart", cgroups, 1000, run_systemctl)["status"] == "unavailable"
+    assert len(commands) == 3 and commands[-1][1] == "--system"
+    assert change(key, identity, "resume", cgroups, 1000, run_systemctl)["status"] == "unavailable"
+    assert change(key, identity, "pause", cgroups, 1000, run_systemctl)["status"] == "done"
+    assert commands[-1][-3:] == ["freeze", "--", "firefox.scope"]
+    (app / "cgroup.freeze").write_text("1\n")
+    paused = collect(snapshot, cgroups, 1000, 51)["rows"]
+    assert len(paused) == 1 and paused[0]["actions"] == ["resume", "close", "kill"]
+    assert change(key, identity, "resume", cgroups, 1000, run_systemctl)["status"] == "done"
+    assert commands[-1][-3:] == ["thaw", "--", "firefox.scope"]
+    assert change(key, identity, "kill", cgroups, 1000, run_systemctl)["status"] == "done"
+    assert commands[-1][-5:] == ["--kill-whom=all", "--signal=SIGKILL", "kill", "--", "firefox.scope"]
+
+    with patch("shutil.which", return_value="/bin/flatpak"):
+        assert accounting["app_launcher"]("app-flatpak-org.example.App-123.scope") == [
+            "/bin/flatpak", "run", "--", "org.example.App",
+        ]
+    launcher = ["/bin/flatpak", "run", "--", "org.example.App"]
+    with patch.dict(change.__globals__, {"app_launcher": lambda _: launcher}), patch("subprocess.Popen") as launch:
+        launch.return_value.wait.return_value = 0
+        assert change(key, identity, "restart", cgroups, 1000, run_systemctl)["status"] == "done"
+        assert commands[-2] == ["/bin/flatpak", "info", "--show-ref", "--", "org.example.App"]
+        assert commands[-1][-3:] == ["stop", "--", "firefox.scope"]
+        assert launch.call_args.args[0] == launcher
+    print("ok - control checks unit identity, enables recovery for frozen apps, and validates relaunch", flush=True)
 
     hotspot_view = runpy.run_path(str(root / "network_status.py"))["hotspot_view"]
     assert hotspot_view(None, []) is None
@@ -100,6 +156,10 @@ require("./netcenter/tests/scanner_test")(print, function(api)
 end)
 require("./netcenter/tests/rates_test")(print)
 require("./netcenter/tests/panel_test")(print, function(api, ui, panel)
+  local workloadChunk = assert(loadstring([====[WORKLOAD_PANEL_SOURCE]====]))
+  setfenv(workloadChunk, setmetatable({ noctalia = api, ui = ui,
+    require = function(path) return assert(modules[path]) end }, { __index = getfenv() }))
+  modules["./workload_panel.luau"] = workloadChunk()
   return loadEntry([====[PANEL_SOURCE]====], api, ui, panel)
 end)
 require("./netcenter/tests/traffic_test")(print, function(api)
@@ -144,8 +204,9 @@ print("ok - the bar fits long IPv6 addresses and retains the full value in its t
     for name, filename in {
         "POLL": "poll.luau", "SCANNER": "scanner.luau", "PANEL": "panel.luau",
         "TRAFFIC": "traffic_service.luau", "WIFI": "wifi_service.luau", "WIDGET": "widget.luau",
+        "WORKLOAD_PANEL": "workload_panel.luau",
     }.items():
-        runner = runner.replace(f"{name}_SOURCE", (root / filename).read_text())
+        runner = runner.replace(f"[====[{name}_SOURCE]====]", f"[====[{(root / filename).read_text()}]====]")
     assert json.loads((root / "translations/en.json").read_text())["tab"]["ports"] == "Ports"
     (target / "run.luau").write_text(runner)
     path = target / "netcenter/tests/rates_test.luau"

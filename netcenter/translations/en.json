@@ -107,7 +107,25 @@
     "infrastructure": "Network infrastructure",
     "page": "Page {page} of {pages}",
     "previous": "Previous page",
-    "next": "Next page"
+    "next": "Next page",
+    "unpin": "Unpin",
+    "action_pause": "Pause",
+    "action_resume": "Resume",
+    "action_restart": "Restart",
+    "action_stop": "Stop",
+    "action_close": "Close app",
+    "action_kill": "Force quit",
+    "confirm_restart": "Restart this workload?",
+    "confirm_stop": "Stop this unit?",
+    "confirm_close": "Close all processes in this app scope?",
+    "confirm_kill": "Force quit every process in this unit? Unsaved work may be lost.",
+    "confirm": "Confirm",
+    "cancel": "Cancel",
+    "operation_running": "Running action…",
+    "operation_done": "Action completed.",
+    "operation_failed": "Could not complete the action.",
+    "operation_unavailable": "This workload has no currently available unit action.",
+    "operation_timeout": "The request timed out. Check the current unit state before trying again."
   },
   "settings": {
     "glyph": {

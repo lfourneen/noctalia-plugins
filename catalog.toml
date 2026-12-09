@@ -24,7 +24,7 @@ deprecated   = false
 [[plugin]]
 id           = "lfourneen/netcenter"
 name         = "Network Center"
-version      = "0.2.1"
+version      = "0.2.2"
 author       = "lfourneen"
 license      = "MIT"
 icon         = "network"

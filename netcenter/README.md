@@ -33,6 +33,15 @@ appear at several points along its path, so these rows should not be summed
 against the physical uplink graph. IP counters include protocol overhead and
 exclude AF_UNIX traffic and packets forwarded without a host-owned socket.
 
+Hover over a workload for three seconds to display its full name. Click to pin
+the row and expand its full name. Rates continue updating while the list stays
+in place. Use **Unpin** to resume sorting. Expanded entries show Pause or Resume,
+Force quit, and the available Restart, Stop, or Close app controls. Restart
+uses systemd for services. App scopes can restart through an identifiable
+Flatpak or desktop launcher. Restarting an app uses the launcher's default
+arguments. Stop, close, restart, and force quit require confirmation. Systemd
+checks access using the current session's permissions.
+
 Rows follow systemd scopes or services. Apps launched into separate scopes get
 separate rows. Processes sharing a scope, for example commands launched in one
 terminal, share that scope's row. The aggregate graph counts the configured
