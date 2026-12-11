@@ -24,12 +24,12 @@ deprecated   = false
 [[plugin]]
 id           = "lfourneen/netcenter"
 name         = "Network Center"
-version      = "0.2.2"
+version      = "0.2.3"
 author       = "lfourneen"
 license      = "MIT"
 icon         = "network"
 description  = "System network status, Wi-Fi, hotspot, per-workload traffic and listening sockets."
 plugin_api   = 43
 tags         = ["bar", "panel", "service", "network", "system", "utility", "development"]
-dependencies = ["ip", "nmcli", "systemctl", "python3", "ss", "install"]
+dependencies = ["ip", "nmcli", "systemctl", "python3", "ss"]
 deprecated   = false

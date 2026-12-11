@@ -7,6 +7,8 @@ local activeTab = "overview"
 local GRAPH_MIN_PEAK = 10000
 local snapshot, traffic, workloads, listeners, scanError, wifi
 local wifiPasswordSsid, wifiPassword, manualSsid, manualPassword = nil, "", "", ""
+local wifiPasswordHidden = false
+local forgetWifiUuid
 local wifiGen = 0
 local render
 local workloadPanel = require("./workload_panel.luau").new(function()
@@ -290,6 +292,8 @@ end
 
 local function clearWifiInputs()
   wifiPasswordSsid, wifiPassword, manualSsid, manualPassword = nil, "", "", ""
+  wifiPasswordHidden = false
+  forgetWifiUuid = nil
   wifiGen += 1
 end
 
@@ -314,17 +318,18 @@ local function networkDetail(network, saved)
   return table.concat(parts, " · ")
 end
 
+local function submitWifiPassword(network, secret)
+  if wifi.operation or wifiPasswordSsid ~= network.ssid or type(secret) ~= "string" or secret == "" then return end
+  local hidden = wifiPasswordHidden
+  wifiPasswordSsid = nil
+  wifiPassword = ""
+  wifiPasswordHidden = false
+  wifiGen += 1
+  wifiRequest({ action = "join", ssid = network.ssid, password = secret, hidden = hidden })
+  render()
+end
+
 local function passwordRow(network)
-  local connect = function()
-    if wifi.operation then return end
-    local ssid = network.ssid
-    local secret = wifiPassword
-    wifiRequest({ action = "join", ssid = ssid, password = secret })
-    wifiPasswordSsid = nil
-    wifiPassword = ""
-    wifiGen = wifiGen + 1
-    render()
-  end
   return ui.row({ gap = 6, align = "center", padding = 6, radius = 6, fill = "surface_container/0.35" }, {
     ui.input({
       key = "wifi-pw:" .. network.ssid .. ":" .. tostring(wifiGen),
@@ -339,14 +344,14 @@ local function passwordRow(network)
       onChange = function(text)
         wifiPassword = tostring(text)
       end,
-      onSubmit = connect,
+      onSubmit = function(secret) submitWifiPassword(network, secret) end,
     }),
     ui.button({
       text = tr("wifi.connect"),
       glyph = "check",
       variant = "primary",
       controlSize = "sm",
-      onClick = connect,
+      onClick = function() submitWifiPassword(network, wifiPassword) end,
     }),
     ui.button({
       glyph = "x",
@@ -356,6 +361,7 @@ local function passwordRow(network)
       onClick = function()
         wifiPasswordSsid = nil
         wifiPassword = ""
+        wifiPasswordHidden = false
         wifiGen = wifiGen + 1
         render()
       end,
@@ -401,6 +407,7 @@ local function networkRow(network)
             -- Ask for the secret before touching the radio.
             wifiPasswordSsid = network.ssid
             wifiPassword = ""
+            wifiPasswordHidden = false
             wifiGen = wifiGen + 1
             render()
             return
@@ -501,7 +508,7 @@ local function wifiCards()
   for _, connection in ipairs(wifi.connections or {}) do
     if connection.client then
       local action = if connection.active then "down" else "up"
-      table.insert(profiles, ui.row({ key = connection.uuid, gap = 8, align = "center" }, {
+      local row = ui.row({ gap = 8, align = "center" }, {
         ui.column({ flexGrow = 1, gap = 2 }, {
           ui.label({ text = connection.name, fontSize = 12, maxLines = 1 }),
           label(connection.active and tr("wifi.on_device", { device = connection.device or "" }) or tr("wifi.saved")),
@@ -511,11 +518,51 @@ local function wifiCards()
           variant = "outline", controlSize = "sm", enabled = radioOn and not locked,
           onClick = function() wifiRequest({ action = action, uuid = connection.uuid }) end,
         }),
-      }))
+        ui.button({
+          text = tr("wifi.forget"), variant = "outline", controlSize = "sm", enabled = not locked,
+          onClick = function()
+            if locked then return end
+            forgetWifiUuid = connection.uuid
+            render()
+          end,
+        }),
+      })
+      local content = { row }
+      if forgetWifiUuid == connection.uuid then
+        table.insert(content, label(tr(if connection.active then "wifi.confirm_forget_active" else "wifi.confirm_forget")))
+        table.insert(content, ui.row({ gap = 8, align = "center" }, {
+          ui.button({
+            text = tr("wifi.forget_confirm"), variant = "destructive", controlSize = "sm", enabled = not locked,
+            onClick = function()
+              if forgetWifiUuid ~= connection.uuid or wifi.operation then return end
+              forgetWifiUuid = nil
+              wifiRequest({ action = "forget", uuid = connection.uuid })
+              render()
+            end,
+          }),
+          ui.button({
+            text = tr("wifi.cancel"), variant = "ghost", controlSize = "sm",
+            onClick = function()
+              forgetWifiUuid = nil
+              render()
+            end,
+          }),
+        }))
+      end
+      table.insert(profiles, ui.column({ key = connection.uuid, gap = 5 }, content))
     end
   end
-  local nearby = { title("wifi.nearby") }
+  local nearby = { ui.row({ gap = 8, align = "center" }, {
+    ui.label({ text = tr("wifi.nearby"), fontSize = 14, fontWeight = "bold", flexGrow = 1 }),
+    ui.button({
+      text = tr("wifi.scan"), glyph = "refresh", variant = "outline", controlSize = "sm",
+      enabled = radioOn and not locked,
+      onClick = function() wifiRequest({ action = "scan", rescan = true }) end,
+    }),
+  }) }
+  local hasPasswordRow = false
   for _, network in ipairs(wifi.networks or {}) do
+    if wifiPasswordSsid == network.ssid then hasPasswordRow = true end
     table.insert(nearby, networkRow(network))
   end
   if #nearby == 1 then table.insert(nearby, label(tr("wifi.empty_hint"))) end
@@ -523,6 +570,9 @@ local function wifiCards()
   if #profiles > 1 then table.insert(children, card(profiles)) end
   if radioOn then
     table.insert(children, card(nearby))
+    if wifiPasswordSsid and not hasPasswordRow then
+      table.insert(children, card({ label(wifiPasswordSsid), passwordRow({ ssid = wifiPasswordSsid }) }))
+    end
     table.insert(children, manualRow())
   end
   return children
@@ -631,6 +681,13 @@ local views = {
   ["network.state"] = "overview", ["wifi.state"] = "wifi", traffic = "traffic", workloads = "traffic",
   listeners = "ports", scan_error = "ports",
 }
+noctalia.state.watch("wifi.password_prompt", function(prompt)
+  if activeTab ~= "wifi" or type(prompt) ~= "table" or type(prompt.ssid) ~= "string" then return end
+  readState()
+  wifiPasswordSsid, wifiPassword, wifiPasswordHidden = prompt.ssid, "", prompt.hidden == true
+  wifiGen += 1
+  render()
+end)
 for channel, tab in pairs(views) do
   noctalia.state.watch(channel, function()
     readState()

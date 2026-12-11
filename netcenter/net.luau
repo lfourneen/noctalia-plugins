@@ -123,7 +123,7 @@ function M.connectionsFromText(text)
   return connections
 end
 
-M.WIFI_ORDER = { "IN-USE", "SSID", "SIGNAL", "SECURITY" }
+M.WIFI_ORDER = { "IN-USE", "SSID", "SIGNAL", "SECURITY", "DEVICE", "DBUS-PATH" }
 M.WIFI_FIELDS = table.concat(M.WIFI_ORDER, ",")
 
 -- `nmcli -t -f M.WIFI_FIELDS dev wifi list` -> one entry per SSID, strongest
@@ -139,22 +139,21 @@ function M.networksFromText(text)
     local ssid = row["SSID"]
     local signal = tonumber(row["SIGNAL"]) or 0
     if ssid ~= nil and ssid ~= "" then
+      local active = M.trim(row["IN-USE"]) == "*"
       local entry = bySsid[ssid]
       if entry == nil then
-        entry = { ssid = ssid, signal = signal, security = row["SECURITY"] or "", in_use = false, aps = 0 }
+        entry = { ssid = ssid, aps = 0 }
         bySsid[ssid] = entry
         table.insert(list, entry)
       end
-      entry.aps = entry.aps + 1
-      if signal > entry.signal then
+      if entry.aps == 0 or (active and not entry.in_use) or (active == entry.in_use and signal > entry.signal) then
         entry.signal = signal
-      end
-      if M.trim(row["IN-USE"]) == "*" then
-        entry.in_use = true
-      end
-      if entry.security == "" and row["SECURITY"] ~= "" then
         entry.security = row["SECURITY"]
+        entry.in_use = active
+        entry.device = M.get(row, "DEVICE")
+        entry.ap = M.get(row, "DBUS-PATH")
       end
+      entry.aps += 1
     end
   end
   table.sort(list, function(a, b)
@@ -202,7 +201,7 @@ function M.isEnterprise(security)
 end
 
 function M.needsPassword(security)
-  return not M.isOpenNetwork(security)
+  return not M.isOpenNetwork(security) and M.keyMgmtFor(security) ~= "owe"
 end
 
 function M.isWep(security)
@@ -215,6 +214,7 @@ end
 -- says nothing useful (an open network, or a stale/hidden scan row).
 function M.keyMgmtFor(security)
   local text = string.upper(M.trim(security))
+  if text:find("OWE", 1, true) then return "owe" end
   local wpa3 = string.find(text, "WPA3", 1, true) ~= nil
   local wpa12 = string.find(text, "WPA1", 1, true) ~= nil or string.find(text, "WPA2", 1, true) ~= nil
   if wpa3 and not wpa12 then
@@ -226,31 +226,5 @@ function M.keyMgmtFor(security)
   return nil
 end
 
-function M.wifiProfileArgs(name, ssid, keyMgmt, hidden)
-  local args = { "con", "add", "type", "wifi", "con-name", name, "ssid", ssid }
-  if keyMgmt ~= nil then
-    table.insert(args, "802-11-wireless-security.key-mgmt")
-    table.insert(args, keyMgmt)
-    -- 0 = store the secret in the profile once activation succeeds, which is
-    -- exactly where nmcli's own `password` argument would have ended up.
-    table.insert(args, "802-11-wireless-security.psk-flags")
-    table.insert(args, "0")
-  end
-  if hidden == true then
-    table.insert(args, "802-11-wireless.hidden")
-    table.insert(args, "yes")
-  end
-  return args
-end
-
-function M.passwdFileContents(password)
-  return "802-11-wireless-security.psk:" .. password .. "\n"
-end
-
--- `nmcli -t -f 802-11-wireless.ssid con show <uuid>` -> the SSID a saved profile
--- is for, so a scan entry can be marked as already known.
-function M.profileSsid(text)
-  return M.get(M.parseFields(text), "802-11-wireless.ssid")
-end
 
 return M

@@ -35,6 +35,39 @@ print("ok - external port collector filters, merges IPv4/IPv6 and preserves shar
 
 with tempfile.TemporaryDirectory(prefix="netcenter-tests-") as directory:
     target = Path(directory)
+    activation = runpy.run_path(str(root / "wifi_activate.py"))
+    wifi_request = {"ssid": "Example", "password": 'sample"secret', "key_mgmt": "wpa-psk"}
+    private_request = target / "wifi.json"
+    private_request.write_text(json.dumps(wifi_request))
+    private_request.chmod(0o600)
+    assert activation["take_request"](private_request) == wifi_request and not private_request.exists()
+    wifi_calls = []
+
+    def wifi_bus_call(path, interface, method, arguments="()", **kwargs):
+        wifi_calls.append((path, method, arguments))
+        if method == "AddAndActivateConnection2":
+            assert '"psk": <"sample\\"secret">' in arguments and '"persist": <"memory">' in arguments
+            return "(objectpath '/profile', objectpath '/active', @a{sv} {})"
+        if method == "Get":
+            return "(<uint32 2>,)"
+        return "()"
+
+    with patch.dict(activation["activate"].__globals__, {"choose_device": lambda _: "/device"}):
+        activation["activate"](SimpleNamespace(call=wifi_bus_call), wifi_request)
+    assert [call[1] for call in wifi_calls] == ["AddAndActivateConnection2", "Get", "Save"]
+    print("ok - Wi-Fi submits the PSK in one D-Bus activation and saves only after it connects", flush=True)
+    wifi_calls.clear()
+    with patch.dict(activation["activate"].__globals__,
+                    {"nmcli": lambda *args: "wpa-psk\n\n"}):
+        try:
+            activation["activate"](SimpleNamespace(call=wifi_bus_call), {"uuid": "old-profile"})
+        except activation["PasswordRequired"]:
+            pass
+        else:
+            raise AssertionError("a saved PSK profile with no password must ask before activation")
+    assert wifi_calls == []
+    print("ok - saved profiles without a PSK ask once before starting NetworkManager activation", flush=True)
+
     accounting = runpy.run_path(str(root / "workloads.py"))
     collect = accounting["collect"]
     cgroups = target / "cgroups"

@@ -1,16 +1,21 @@
 --!nonstrict
 local net = require("./net.luau")
 local enabled = noctalia.commandExists("nmcli")
-local CMD_MS, JOIN_MS = 8000, 45000
+local CMD_MS, JOIN_MS = 8000, 53000
 local radio, connections, networks, saved = nil, {}, {}, {}
 local operation, message
 local generation = 0
 local deadline = 0
 local secretPath
+local rescanAt
 local dataDir = noctalia.pluginDataDir()
 if dataDir ~= nil then
-  secretPath = dataDir .. "/secret.tmp"
-  if noctalia.fileExists(secretPath) then noctalia.removeFile(secretPath) end
+  noctalia.removeFile(dataDir .. "/secret.tmp")
+  for _, name in ipairs(noctalia.listDir(dataDir) or {}) do
+    if name:match("^wifi%-%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x%.json$") then
+      noctalia.removeFile(dataDir .. "/" .. name)
+    end
+  end
 end
 
 local function publish()
@@ -46,7 +51,10 @@ local function errorText(result, key)
 end
 
 local function clearSecret()
-  if secretPath and noctalia.fileExists(secretPath) then noctalia.removeFile(secretPath) end
+  if secretPath then
+    noctalia.removeFile(secretPath)
+    secretPath = nil
+  end
 end
 
 local function begin(name, clear)
@@ -61,9 +69,10 @@ local function finish()
   publish()
 end
 
-local function scan(rescan)
+local function scan(rescan, retried)
   if not enabled or operation then return end
-  begin("scan", rescan)
+  rescanAt = nil
+  begin("scan", rescan and not retried)
   nmcli({ "radio", "wifi" }, CMD_MS, function(result)
     if not ok(result) then
       message = errorText(result, "wifi.unavailable")
@@ -71,9 +80,9 @@ local function scan(rescan)
     end
     radio = net.trim(result.stdout)
     if radio ~= "enabled" then
-      networks, connections, saved = {}, {}, {}
-      return finish()
+      networks = {}
     end
+    publish()
     nmcli({ "-t", "-f", net.INVENTORY_FIELDS, "connection", "show" }, CMD_MS, function(inventory)
       if not ok(inventory) then
         message = errorText(inventory, "wifi.unavailable")
@@ -87,24 +96,33 @@ local function scan(rescan)
         local connection = connections[index]
         if not connection then
           saved = found
-          nmcli({ "-t", "-f", net.WIFI_FIELDS, "device", "wifi", "list", "--rescan", rescan and "yes" or "no" },
+          if radio ~= "enabled" then return finish() end
+          nmcli({ "-t", "-f", net.WIFI_FIELDS, "device", "wifi", "list", "--rescan", rescan and "yes" or "auto" },
             30000, function(result)
               if ok(result) then
                 networks = net.networksFromText(result.stdout)
               else
                 message = errorText(result, "wifi.scan_failed")
               end
+              if rescan and not retried and (not ok(result) or #networks == 0) then
+                rescanAt = noctalia.nowMs() + 1000
+              elseif ok(result) and (rescan or retried) then
+                message = nil
+              end
               finish()
             end)
           return
         end
-        nmcli({ "-t", "-f", "802-11-wireless.ssid,802-11-wireless.mode", "connection", "show", "uuid", connection.uuid },
+        nmcli({ "-t", "-f", "802-11-wireless.ssid,802-11-wireless.mode,802-11-wireless.hidden",
+          "connection", "show", "uuid", connection.uuid },
           CMD_MS, function(profile)
             if ok(profile) then
               local fields = net.parseFields(profile.stdout)
               local mode = net.get(fields, "802-11-wireless.mode")
               local ssid = net.get(fields, "802-11-wireless.ssid")
               connection.client = mode == nil or mode == "infrastructure"
+              connection.ssid = ssid
+              connection.hidden = net.get(fields, "802-11-wireless.hidden") == "yes"
               if connection.client and ssid ~= nil and found[ssid] == nil then
                 found[ssid] = connection.uuid
               end
@@ -117,30 +135,15 @@ local function scan(rescan)
   end)
 end
 
-local function finishChange(result, secret)
+local function finishChange(text, rescan)
   clearSecret()
-  message = if ok(result) then nil elseif secret then noctalia.tr("wifi.join_failed")
-    else errorText(result, "wifi.change_failed")
+  message = text
   finish()
   noctalia.state.set("network.request", { action = "refresh" })
-  scan(false)
+  scan(rescan)
 end
 
-local function activate(uuid, password, callback)
-  local args = { "--wait", "40", "connection", "up", "uuid", uuid }
-  if password == "" then return nmcli(args, JOIN_MS, callback) end
-  if not secretPath then return callback({ exitCode = 1 }) end
-  run({ "install", "-m", "600", "/dev/null", secretPath }, CMD_MS, function(result)
-    if not ok(result) or not noctalia.writeFile(secretPath, net.passwdFileContents(password)) then
-      return callback({ exitCode = 1 })
-    end
-    table.insert(args, "passwd-file")
-    table.insert(args, secretPath)
-    nmcli(args, JOIN_MS, callback)
-  end)
-end
-
-local function join(value)
+local function join(value, selectedUuid)
   local ssid = value.ssid
   if type(ssid) ~= "string" or #ssid > 32 or net.trim(ssid) == "" or ssid:find("%z") then return end
   local password = type(value.password) == "string" and value.password or ""
@@ -148,47 +151,60 @@ local function join(value)
     message = noctalia.tr("wifi.invalid_password")
     return publish()
   end
-  local uuid = saved[ssid]
-  if uuid ~= nil then
-    begin("change", true)
-    return activate(uuid, password, function(result) finishChange(result, password ~= "") end)
+  local uuid = selectedUuid or saved[ssid]
+  local network = {}
+  for _, candidate in ipairs(networks) do
+    if candidate.ssid == ssid then network = candidate; break end
   end
-  local security = ""
-  for _, network in ipairs(networks) do
-    if network.ssid == ssid then security = network.security; break end
+  local security = network.security or ""
+  if not uuid or password ~= "" then
+    if net.isEnterprise(security) or net.isWep(security) then
+      message = noctalia.tr("wifi.unsupported_security")
+      return publish()
+    end
+    if password == "" and net.needsPassword(security) then
+      message = noctalia.tr("wifi.password_required")
+      return publish()
+    end
   end
-  if net.isEnterprise(security) or net.isWep(security) then
-    message = noctalia.tr("wifi.unsupported_security")
-    return publish()
-  end
-  if password == "" and net.needsPassword(security) then
-    message = noctalia.tr("wifi.password_required")
-    return publish()
-  end
+  local script = noctalia.readFile("wifi_activate.py")
   local generated = net.trim(noctalia.readFile("/proc/sys/kernel/random/uuid"))
-  if #generated ~= 36 or not generated:match("^[a-f0-9%-]+$") then
+  if dataDir == nil or type(script) ~= "string" or #generated ~= 36 or not generated:match("^[a-f0-9%-]+$") then
     message = noctalia.tr("wifi.join_failed")
     return publish()
   end
-  local keyMgmt = if password ~= "" then net.keyMgmtFor(security) or "wpa-psk" else nil
-  local args = net.wifiProfileArgs(ssid, ssid, keyMgmt, value.hidden == true)
-  table.insert(args, "connection.uuid")
-  table.insert(args, generated)
+  local excluded = {}
+  for _, connection in ipairs(connections) do
+    if connection.active and not connection.client and connection.device then
+      table.insert(excluded, connection.device)
+    end
+  end
+  local keyMgmt = net.keyMgmtFor(security)
+  if password ~= "" and keyMgmt == nil then keyMgmt = "wpa-psk" end
+  secretPath = dataDir .. "/wifi-" .. generated .. ".json"
+  local payload = noctalia.json.encode({
+    ssid = ssid, password = password, hidden = value.hidden == true,
+    uuid = uuid, key_mgmt = keyMgmt, device = network.device, ap = network.ap, excluded = excluded,
+  })
+  if not noctalia.writeFile(secretPath, payload) then
+    clearSecret()
+    message = noctalia.tr("wifi.join_failed")
+    return publish()
+  end
   begin("change", true)
-  nmcli(args, CMD_MS, function(result)
-    if not ok(result) then return finishChange(result, false) end
-    activate(generated, password, function(joined)
-      clearSecret()
-      if ok(joined) then return finishChange(joined, false) end
-      -- Only delete the exact profile created by this attempt.
-      nmcli({ "connection", "delete", "uuid", generated }, CMD_MS, function(removed)
-        finishChange(joined, password ~= "")
-        if not ok(removed) then
-          message = noctalia.tr("wifi.cleanup_failed")
-          publish()
-        end
-      end)
-    end)
+  run({ "python3", "-c", script, secretPath }, JOIN_MS, function(result)
+    local parsed, reply = pcall(noctalia.json.decode, result.stdout)
+    if ok(result) and parsed and type(reply) == "table" then
+      if reply.password_required == true then
+        clearSecret()
+        finish()
+        noctalia.state.set("wifi.password_prompt", { ssid = ssid, hidden = value.hidden == true })
+      else
+        finishChange(reply.message or (if reply.ok then nil else noctalia.tr("wifi.join_failed")))
+      end
+    else
+      finishChange(noctalia.tr("wifi.join_failed"))
+    end
   end)
 end
 
@@ -202,12 +218,41 @@ noctalia.state.watch("wifi.request", function(value)
     join(value)
   elseif value.action == "radio" then
     begin("change", true)
-    nmcli({ "radio", "wifi", value.on == true and "on" or "off" }, CMD_MS, finishChange)
-  elseif value.action == "up" or value.action == "down" then
+    rescanAt = nil
+    local enable = value.on == true
+    nmcli({ "radio", "wifi", enable and "on" or "off" }, CMD_MS, function(result)
+      if ok(result) then
+        radio = enable and "enabled" or "disabled"
+        if not enable then networks = {} end
+        finishChange(nil, enable)
+      else
+        finishChange(errorText(result, "wifi.change_failed"))
+      end
+    end)
+  elseif value.action == "up" or value.action == "down" or value.action == "forget" then
     for _, connection in ipairs(connections) do
       if connection.client and connection.uuid == value.uuid then
-        begin("change", true)
-        nmcli({ "--wait", "40", "connection", value.action, "uuid", connection.uuid }, JOIN_MS, finishChange)
+        if value.action == "up" then
+          join({ ssid = connection.ssid or connection.name, hidden = connection.hidden }, connection.uuid)
+        elseif value.action == "down" then
+          begin("change", true)
+          nmcli({ "--wait", "40", "connection", "down", "uuid", connection.uuid }, JOIN_MS, function(result)
+            finishChange(if ok(result) then nil else errorText(result, "wifi.change_failed"))
+          end)
+        else
+          begin("change", true)
+          nmcli({ "-t", "-f", "connection.type,802-11-wireless.mode", "connection", "show", "uuid", connection.uuid },
+            CMD_MS, function(result)
+              local fields = net.parseFields(result.stdout)
+              local kind, mode = net.get(fields, "connection.type"), net.get(fields, "802-11-wireless.mode")
+              if not ok(result) or (kind ~= "wifi" and kind ~= "802-11-wireless") or (mode and mode ~= "infrastructure") then
+                return finishChange(noctalia.tr("wifi.forget_unavailable"))
+              end
+              nmcli({ "connection", "delete", "uuid", connection.uuid }, CMD_MS, function(deleted)
+                finishChange(if ok(deleted) then nil else errorText(deleted, "wifi.forget_failed"))
+              end)
+            end)
+        end
         break
       end
     end
@@ -221,7 +266,13 @@ function update()
     clearSecret()
     message = noctalia.tr("wifi.change_failed")
     finish()
+  elseif not operation and rescanAt and now >= rescanAt then
+    scan(true, true)
   end
+end
+
+function onExit()
+  clearSecret()
 end
 
 noctalia.setUpdateInterval(1000)

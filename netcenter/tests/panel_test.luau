@@ -1,11 +1,11 @@
 --!nonstrict
 return function(report, loadPanel)
   local tree, paints = nil, 0
-  local function find(node, text)
+  local function find(node, text, prop)
     if type(node) ~= "table" then return nil end
-    if node.props and node.props.text == text then return node end
+    if node.props and node.props[prop or "text"] == text then return node end
     for _, child in ipairs(node.children or {}) do
-      local found = find(child, text)
+      local found = find(child, text, prop)
       if found then return found end
     end
     return nil
@@ -153,6 +153,24 @@ return function(report, loadPanel)
   find(tree, "tab.wifi").props.onClick()
   assert(find(tree, "Office") and find(tree, "Saved Wi-Fi"))
   assert(state["wifi.request"].action == "scan" and not state["wifi.request"].rescan)
+  local scan = find(tree, "wifi.scan")
+  assert(scan and scan.props.enabled, "an enabled Wi-Fi page has an explicit Scan button")
+  scan.props.onClick()
+  assert(state["wifi.request"].rescan)
+  watchers["wifi.password_prompt"]({ ssid = "Office" })
+  local input = find(tree, "wifi.password_placeholder", "placeholder")
+  assert(input and input.props.password)
+  input.props.onSubmit("test-password")
+  local request = state["wifi.request"]
+  assert(request.action == "join" and request.password == "test-password")
+  input.props.onSubmit("test-password")
+  assert(state["wifi.request"] == request and not find(tree, "wifi.password_placeholder", "placeholder"))
+  state["wifi.state"].radio = "disabled"
+  watchers["wifi.state"]()
+  find(tree, "wifi.forget").props.onClick()
+  assert(state["wifi.request"] == request, "forgetting a connection requires confirmation")
+  find(tree, "wifi.forget_confirm").props.onClick()
+  assert(state["wifi.request"].action == "forget" and state["wifi.request"].uuid == "test")
   assert(not find(tree, "overview.policy"))
   find(tree, "tab.hotspot").props.onClick()
   assert(find(tree, "hotspot.title") and find(tree, "ap0") and not find(tree, "Office"))

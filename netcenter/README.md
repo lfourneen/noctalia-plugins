@@ -17,7 +17,10 @@ shown in full in the tooltip and on separate lines in the panel.
 
 The Overview reads `proxy-status --json` and systemd, and the Hotspot tab reads
 the active system's `/etc/netcenter/network.json`. Wi-Fi is the panel's only
-network control. Saved AP profiles are kept out of the client list.
+network control. Switching the radio on starts a fresh scan, and **Scan**
+refreshes nearby networks from the Wi-Fi tab. Saved AP profiles are kept out of
+the client list. **Forget** removes the selected saved client profile after
+confirmation and remains available with the radio off.
 
 ## Traffic accounting
 
@@ -60,7 +63,7 @@ noctalia msg panel-toggle lfourneen/netcenter:panel
 
 For the tracked Git source, use `plugins update lfourneen` after the desired
 version is available on that source. The status and traffic collectors use
-`python3`, `ip`, `systemctl`, and `ss`. Wi-Fi also uses `nmcli` and `install`.
+`python3`, `ip`, `systemctl`, and `ss`. Wi-Fi uses the NetworkManager D-Bus API and the libraries shipped with `nmcli`.
 The plugin shows a status message when the optional system readiness or
 accounting data is unavailable.
 
