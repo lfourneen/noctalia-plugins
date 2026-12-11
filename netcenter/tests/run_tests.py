@@ -193,6 +193,13 @@ require("./netcenter/tests/panel_test")(print, function(api, ui, panel)
   setfenv(workloadChunk, setmetatable({ noctalia = api, ui = ui,
     require = function(path) return assert(modules[path]) end }, { __index = getfenv() }))
   modules["./workload_panel.luau"] = workloadChunk()
+  local clientsChunk = assert(loadstring([====[HOTSPOT_CLIENTS_SOURCE]====]))
+  setfenv(clientsChunk, setmetatable({ noctalia = api, ui = ui }, { __index = getfenv() }))
+  modules["./hotspot_clients.luau"] = clientsChunk()
+  local hotspotChunk = assert(loadstring([====[HOTSPOT_PANEL_SOURCE]====]))
+  setfenv(hotspotChunk, setmetatable({ noctalia = api, ui = ui,
+    require = function(path) return assert(modules[path]) end }, { __index = getfenv() }))
+  modules["./hotspot_panel.luau"] = hotspotChunk()
   return loadEntry([====[PANEL_SOURCE]====], api, ui, panel)
 end)
 require("./netcenter/tests/traffic_test")(print, function(api)
@@ -205,6 +212,12 @@ require("./netcenter/tests/traffic_test")(print, function(api)
 end)
 require("./netcenter/tests/wifi_test")(print, function(api)
   return loadEntry([====[WIFI_SOURCE]====], api)
+end)
+require("./netcenter/tests/hotspot_test")(print, function(api)
+  local chunk = assert(loadstring(pollSource))
+  setfenv(chunk, setmetatable({ noctalia = api }, { __index = getfenv() }))
+  modules["./poll.luau"] = chunk()
+  return loadEntry([====[HOTSPOT_SERVICE_SOURCE]====], api)
 end)
 local ipv6 = "2001:0db8:1111:2222:3333:4444:5555:6666"
 local widgetTree, tooltip
@@ -238,6 +251,8 @@ print("ok - the bar fits long IPv6 addresses and retains the full value in its t
         "POLL": "poll.luau", "SCANNER": "scanner.luau", "PANEL": "panel.luau",
         "TRAFFIC": "traffic_service.luau", "WIFI": "wifi_service.luau", "WIDGET": "widget.luau",
         "WORKLOAD_PANEL": "workload_panel.luau",
+        "HOTSPOT_PANEL": "hotspot_panel.luau", "HOTSPOT_SERVICE": "hotspot_service.luau",
+        "HOTSPOT_CLIENTS": "hotspot_clients.luau",
     }.items():
         runner = runner.replace(f"[====[{name}_SOURCE]====]", f"[====[{(root / filename).read_text()}]====]")
     assert json.loads((root / "translations/en.json").read_text())["tab"]["ports"] == "Ports"

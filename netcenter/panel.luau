@@ -5,7 +5,7 @@ local net = require("./net.luau")
 
 local activeTab = "overview"
 local GRAPH_MIN_PEAK = 10000
-local snapshot, traffic, workloads, listeners, scanError, wifi
+local snapshot, traffic, workloads, listeners, scanError, wifi, hotspot
 local wifiPasswordSsid, wifiPassword, manualSsid, manualPassword = nil, "", "", ""
 local wifiPasswordHidden = false
 local forgetWifiUuid
@@ -13,6 +13,9 @@ local wifiGen = 0
 local render
 local workloadPanel = require("./workload_panel.luau").new(function()
   if activeTab == "traffic" then render() end
+end)
+local hotspotPanel = require("./hotspot_panel.luau").new(function()
+  if activeTab == "hotspot" then render() end
 end)
 
 local function tr(key, subst)
@@ -581,7 +584,10 @@ end
 local function refreshTab()
   if activeTab == "wifi" then
     wifiRequest({ action = "scan", rescan = true })
-  elseif activeTab == "overview" or activeTab == "hotspot" then
+  elseif activeTab == "hotspot" then
+    noctalia.state.set("hotspot.request", { action = "refresh" })
+    noctalia.state.set("network.request", { action = "refresh" })
+  elseif activeTab == "overview" then
     noctalia.state.set("network.request", { action = "refresh" })
   elseif activeTab == "ports" then
     noctalia.state.set("scan", 0)
@@ -595,6 +601,7 @@ local function tabButton(id)
     text = tr("tab." .. id), variant = "ghost", controlSize = "sm", selected = activeTab == id,
     onClick = function()
       if activeTab == "wifi" and id ~= "wifi" then clearWifiInputs() end
+      if activeTab == "hotspot" and id ~= "hotspot" then hotspotPanel.reset() end
       if activeTab == "traffic" and id ~= "traffic" then workloadPanel.reset() end
       activeTab = id
       panel.setWantsSecondTicks(id == "traffic")
@@ -628,7 +635,11 @@ function render()
   elseif activeTab == "wifi" then
     children = wifiCards()
   elseif activeTab == "hotspot" then
-    children = { hotspotCard(), neighborsCard() }
+    children = {
+      hotspotPanel.render(hotspot),
+      if (hotspot.status or {}).security_modes then hotspotPanel.renderClients(hotspot) else neighborsCard(),
+      hotspotCard(),
+    }
   else
     children = { linkCard(), proxyCard(snapshot.proxy) }
     if snapshot.proxy then table.insert(children, pathsCard(snapshot.proxy)) end
@@ -650,6 +661,7 @@ local function readState()
   listeners = noctalia.state.get("listeners") or {}
   scanError = noctalia.state.get("scan_error") == true
   wifi = noctalia.state.get("wifi.state") or {}
+  hotspot = noctalia.state.get("hotspot.state") or {}
 end
 
 function onOpen()
@@ -664,6 +676,7 @@ end
 
 function onClose()
   workloadPanel.reset()
+  hotspotPanel.reset()
   panel.setWantsSecondTicks(false)
   clearWifiInputs()
   noctalia.state.set("panel.view", "closed")
@@ -679,6 +692,7 @@ end
 
 local views = {
   ["network.state"] = "overview", ["wifi.state"] = "wifi", traffic = "traffic", workloads = "traffic",
+  ["hotspot.state"] = "hotspot",
   listeners = "ports", scan_error = "ports",
 }
 noctalia.state.watch("wifi.password_prompt", function(prompt)

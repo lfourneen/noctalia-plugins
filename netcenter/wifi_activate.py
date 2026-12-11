@@ -122,6 +122,12 @@ def nmcli(*args):
 
 def choose_device(request):
     excluded = set(request.get("excluded", []))
+    try:
+        hotspot = json.loads(Path("/etc/hotspot/network.json").read_text())
+        if hotspot.get("enabled") is True and isinstance(hotspot.get("interface"), str):
+            excluded.add(hotspot["interface"])
+    except (OSError, ValueError, AttributeError):
+        pass
     preferred = request.get("device")
     devices = nmcli("-t", "-f", "DEVICE,TYPE,STATE", "device", "status").splitlines()
     for row in devices:

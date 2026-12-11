@@ -124,6 +124,10 @@ id = "wifi"
 entry = "wifi_service.luau"
 
 [[service]]
+id = "hotspot"
+entry = "hotspot_service.luau"
+
+[[service]]
 id = "traffic"
 entry = "traffic_service.luau"
 

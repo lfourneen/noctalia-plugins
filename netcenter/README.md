@@ -11,16 +11,29 @@ shown in full in the tooltip and on separate lines in the panel.
 | --- | --- |
 | Overview | Physical Ethernet and Wi-Fi links, proxy modes A/B/C, GOST and Mihomo readiness, routing, DNS, firewall verification, kernel authorization, and systemd states including Tailscale. |
 | Wi-Fi | Radio state, saved client profiles, nearby networks, and joining a hidden network. NetworkManager handles activation, credentials, and permission checks. |
-| Hotspot | The Nix-declared AP role, AP interface and wired uplink, live link and IP addresses, mode-specific IPv4 forwarding policy, and the AP neighbor cache. Creating the AP interface and providing DHCP are separate host operations. |
+| Hotspot | Create, edit and run Open, WPA2 Personal, WPA2/WPA3 Personal or WPA3 Personal networks. See connected devices, guest gateway and forwarding policy. |
 | Traffic | Physical uplink graph and independently measured upload/download rates by desktop app or systemd service. |
 | Ports | TCP listeners and optional UDP sockets in the host network namespace. The table distinguishes loopback from other binds. Owner names depend on visibility to the current user, and reachability depends on the firewall. |
 
-The Overview reads `proxy-status --json` and systemd, and the Hotspot tab reads
-the active system's `/etc/netcenter/network.json`. Wi-Fi is the panel's only
-network control. Switching the radio on starts a fresh scan, and **Scan**
+The Overview reads `proxy-status --json` and systemd. In Wi-Fi, switching
+the radio on starts a fresh scan, and **Scan**
 refreshes nearby networks from the Wi-Fi tab. Saved AP profiles are kept out of
 the client list. **Forget** removes the selected saved client profile after
 confirmation and remains available with the radio off.
+
+Hotspot controls use the system's `hotspotctl` command. It also works from a
+terminal and saves native NetworkManager profiles for the current user. Editing
+a profile loads its saved password masked. Use the eye control to check a saved
+or newly entered password. Saved changes to a running profile apply the next time
+it starts. The profile uses the configured guest gateway and client isolation.
+On shared radios, a running Wi-Fi client determines the hotspot channel. The
+hotspot uses permitted non-DFS 2.4 and 5 GHz channels.
+
+**Connected devices** counts associated stations and shows their MAC addresses
+and observed IP addresses. Client rules support an allowlist, a blocklist, a
+limit on active devices with network access, and aggregate upload and download
+limits. The access rules apply to the dedicated AP interface. **Disconnect**
+ends the current association. A device can reconnect while its access is allowed.
 
 ## Traffic accounting
 

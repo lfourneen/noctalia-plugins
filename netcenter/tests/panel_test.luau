@@ -42,7 +42,10 @@ return function(report, loadPanel)
     getConfig = function() return nil end,
     readFile = function() return controlScript end,
     nowMs = function() return now end,
-    json = { decode = function() return { status = "done" } end },
+    json = { decode = function(value)
+      if value == '{"password":"saved-password"}' then return { password = "saved-password" } end
+      return { status = "done" }
+    end },
     runAsync = function(argv, callback)
       command, finish = argv, callback
       return true
@@ -177,6 +180,73 @@ return function(report, loadPanel)
   assert(find(tree, ipv6).props.maxWidth and find(tree, second))
   watchers["network.state"]()
   assert(find(tree, "hotspot.neighbors"))
+  assert(not find(tree, "hotspot.new_profile").props.enabled)
+  state["hotspot.state"] = { status = { configured = true, profiles = { { uuid = "ap-profile", ssid = "Private AP" } } } }
+  watchers["hotspot.state"]()
+  find(tree, "hotspot.new_profile").props.onClick()
+  find(tree, "hotspot-ssid-1", "key").props.onChange("New AP")
+  local secret = find(tree, "hotspot-password-1", "key")
+  assert(secret.props.password)
+  secret.props.onSubmit("short")
+  assert(find(tree, "hotspot.invalid_password"))
+  secret.props.onSubmit("test-passphrase")
+  assert(state["hotspot.request"].action == "create" and state["hotspot.request"].ssid == "New AP")
+  assert(state["hotspot.request"].password == "test-passphrase")
+  find(tree, "hotspot.start").props.onClick()
+  assert(state["hotspot.request"].action == "start" and state["hotspot.request"].uuid == "ap-profile")
+  state["hotspot.state"].status.active = "ap-profile"
+  watchers["hotspot.state"]()
+  find(tree, "hotspot.edit").props.onClick()
+  assert(find(tree, "hotspot-ssid-2", "key").props.value == "Private AP")
+  find(tree, "hotspot-ssid-2", "key").props.onChange("Renamed AP")
+  find(tree, "hotspot.save").props.onClick()
+  assert(state["hotspot.request"].action == "edit" and state["hotspot.request"].password == "")
+  find(tree, "hotspot.stop").props.onClick()
+  assert(state["hotspot.request"].action == "stop" and state["hotspot.request"].uuid == "ap-profile")
+  local status = state["hotspot.state"].status
+  status.can_read_password = true
+  status.security_modes = { "wpa2", "mixed", "wpa3", "open" }
+  status.profiles[1].security = "mixed"
+  status.clients = { { mac = "02:00:00:00:00:01", addresses = { "10.42.0.4" }, signal = -48 } }
+  status.client_policy = { allow_only = false, allowed = {}, denied = {}, max_clients = 0, upload_mbps = 0, download_mbps = 0 }
+  watchers["hotspot.state"]()
+  find(tree, "hotspot.edit").props.onClick()
+  assert(command[1] == "hotspotctl" and command[3] == "secret" and command[4] == "ap-profile")
+  finish({ exitCode = 0, stdout = '{"password":"saved-password"}' })
+  local loaded = find(tree, "hotspot-password-3-1", "key")
+  assert(loaded.props.value == "saved-password" and loaded.props.password)
+  find(tree, "hotspot.show_password", "tooltip").props.onClick()
+  assert(not find(tree, "hotspot-password-3-2", "key").props.password)
+  find(tree, "hotspot.hide_password", "tooltip").props.onClick()
+  assert(find(tree, "hotspot-password-3-3", "key").props.password)
+  find(tree, "hotspot.cancel").props.onClick()
+  find(tree, "hotspot.new_profile").props.onClick()
+  find(tree, "hotspot-ssid-4", "key").props.onChange("Open AP")
+  local function findSelect(node)
+    if node.kind == "select" then return node end
+    for _, child in ipairs(node.children or {}) do
+      local found = findSelect(child)
+      if found then return found end
+    end
+  end
+  local selectControl = findSelect(tree)
+  assert(selectControl.props.selectedIndex == 1)
+  selectControl.props.onChange("3")
+  assert(find(tree, "hotspot.open_access") and not find(tree, "hotspot-password-4-1", "key"))
+  find(tree, "hotspot.save").props.onClick()
+  assert(state["hotspot.request"].security == "open" and state["hotspot.request"].password == "")
+  assert(find(tree, "10.42.0.4") and find(tree, "02:00:00:00:00:01"))
+  find(tree, "hotspot.add_block").props.onClick()
+  assert(state["hotspot.request"].action == "client_policy")
+  assert(state["hotspot.request"].policy.denied[1] == "02:00:00:00:00:01")
+  find(tree, "hotspot.disconnect_client").props.onClick()
+  assert(state["hotspot.request"].action == "disconnect" and state["hotspot.request"].mac == "02:00:00:00:00:01")
+  find(tree, "hotspot.client_rules").props.onClick()
+  find(tree, "hotspot-policy-max_clients-1", "key").props.onChange("4")
+  find(tree, "hotspot-policy-upload_mbps-1", "key").props.onChange("8")
+  find(tree, "hotspot.save").props.onClick()
+  assert(state["hotspot.request"].policy.max_clients == 4 and state["hotspot.request"].policy.upload_mbps == 8)
+  report("ok - hotspot forms create, edit, start and stop the chosen profile")
   env.onClose()
   assert(state["panel.view"] == "closed")
   report("ok - Overview, Wi-Fi, Hotspot, Traffic and Ports render independently")

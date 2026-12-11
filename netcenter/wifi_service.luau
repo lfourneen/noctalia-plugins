@@ -69,6 +69,17 @@ local function finish()
   publish()
 end
 
+local function scanArgs(rescan)
+  local args = { "-t", "-f", net.WIFI_FIELDS, "device", "wifi", "list", "--rescan", rescan and "yes" or "auto" }
+  local ok, hotspot = pcall(noctalia.json.decode, noctalia.readFile("/etc/hotspot/network.json") or "{}")
+  if ok and type(hotspot) == "table" and hotspot.enabled == true
+      and type(hotspot.radio) == "string" then
+    table.insert(args, "ifname")
+    table.insert(args, hotspot.radio)
+  end
+  return args
+end
+
 local function scan(rescan, retried)
   if not enabled or operation then return end
   rescanAt = nil
@@ -97,7 +108,7 @@ local function scan(rescan, retried)
         if not connection then
           saved = found
           if radio ~= "enabled" then return finish() end
-          nmcli({ "-t", "-f", net.WIFI_FIELDS, "device", "wifi", "list", "--rescan", rescan and "yes" or "auto" },
+          nmcli(scanArgs(rescan),
             30000, function(result)
               if ok(result) then
                 networks = net.networksFromText(result.stdout)
